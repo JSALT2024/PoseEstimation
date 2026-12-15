@@ -36,6 +36,22 @@ from utils_predict import (
 logging.basicConfig(level=logging.INFO)
 
 
+def _valid_crop_box(box):
+    return np.all(np.isfinite(box)) and box[2] > box[0] and box[3] > box[1]
+
+
+def _signing_box_or_fallback(box, detector_box, image):
+    if _valid_crop_box(box):
+        return box
+    if _valid_crop_box(detector_box):
+        fallback, source = detector_box, "detector box"
+    else:
+        h, w = image.shape[:2]
+        fallback, source = (0, 0, w, h), "full frame"
+    logging.warning("Degenerate signing crop %s; falling back to %s %s", box, source, fallback)
+    return fallback
+
+
 def get_signer(yolo_predictions, frame_size, signer_config: Optional[SignerSelectionConfig] = None):
     # Track people across frames
     tracks = track_yolo_predictions(yolo_predictions)
@@ -170,6 +186,15 @@ def predict(
         x1y = np.round(np.median(x1)).astype(int)
         y1y = np.round(np.median(y1)).astype(int)
 
+    # A collapsed shoulder-based box must not reach MediaPipe either.
+    detector_boxes = [p[0][0] for p in yolo_predictions
+                      if len(p[0]) == 1 and _valid_crop_box(p[0][0])]
+    ih, iw = video[0].shape[:2]
+    detector_box = np.round(np.median(detector_boxes, axis=0)).astype(int) if detector_boxes else (0, 0, 0, 0)
+    detector_box = np.clip(detector_box, (0, 0, 0, 0), (iw, ih, iw, ih))
+    x0y, y0y, x1y, y1y = _signing_box_or_fallback(
+        (x0y, y0y, x1y, y1y), detector_box, video[0])
+
     # mediapipe predict + signing space
     mp_predictions = []
     x0, y0, x1, y1 = [], [], [], []
@@ -237,6 +262,9 @@ def predict(
         y0mp = np.round(np.median(y0)).astype(int)
         x1mp = np.round(np.median(x1)).astype(int)
         y1mp = np.round(np.median(y1)).astype(int)
+
+    x0mp, y0mp, x1mp, y1mp = _signing_box_or_fallback(
+        (x0mp, y0mp, x1mp, y1mp), (x0y, y0y, x1y, y1y), video[0])
 
     for idx, (image, prediction) in enumerate(zip(results["images"], mp_predictions)):
         yolo_image = image[y0y:y1y, x0y:x1y]
